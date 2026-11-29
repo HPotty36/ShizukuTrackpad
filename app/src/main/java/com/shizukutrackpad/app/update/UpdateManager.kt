@@ -105,6 +105,8 @@ class UpdateManager private constructor(context: Context) {
         val release = when (val current = _state.value) {
             is UpdateState.Available -> current.release
             is UpdateState.Failed -> current.release
+            // The confirm dialog may never have shown (e.g. the app was in the background): retry.
+            is UpdateState.Installing -> current.release
             else -> null
         } ?: return
         if (job?.isActive == true) return

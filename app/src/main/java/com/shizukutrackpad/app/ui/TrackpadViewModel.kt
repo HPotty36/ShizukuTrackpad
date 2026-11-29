@@ -279,12 +279,19 @@ class TrackpadViewModel(application: Application) : AndroidViewModel(application
         shizukuManager.sendTouchFrame(contacts)
     }
 
+    /** Mode the L button was pressed in, so it is released through the same path. */
+    private var leftPressedInTouchpad: Boolean? = null
+
     fun onClickpadLeftDown() {
-        if (isTouchpadActive) shizukuManager.setTouchpadButton(TOUCHPAD_BUTTON_LEFT, true) else onBeginLeftDrag()
+        val touchpad = isTouchpadActive
+        leftPressedInTouchpad = touchpad
+        if (touchpad) shizukuManager.setTouchpadButton(TOUCHPAD_BUTTON_LEFT, true) else onBeginLeftDrag()
     }
 
     fun onClickpadLeftUp() {
-        if (isTouchpadActive) shizukuManager.setTouchpadButton(TOUCHPAD_BUTTON_LEFT, false) else onEndLeftDrag()
+        val touchpad = leftPressedInTouchpad ?: isTouchpadActive
+        leftPressedInTouchpad = null
+        if (touchpad) shizukuManager.setTouchpadButton(TOUCHPAD_BUTTON_LEFT, false) else onEndLeftDrag()
     }
 
     fun onClickpadRightClick() {
@@ -384,9 +391,19 @@ class TrackpadViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendRealtimeAsciiChar(ch: Char) {
-        val events = virtualKeyMap.getEvents(charArrayOf(ch))
-        val downEvent = events?.firstOrNull { it.action == KeyEvent.ACTION_DOWN } ?: return
-        sendKeyShortcut(downEvent.keyCode, downEvent.metaState)
+        val events = virtualKeyMap.getEvents(charArrayOf(ch)) ?: return
+        // For 'A', '!', '?' ... the key map emits Shift (or Caps Lock) first; pick the character key.
+        val keyDown = events.firstOrNull {
+            it.action == KeyEvent.ACTION_DOWN &&
+                !KeyEvent.isModifierKey(it.keyCode) &&
+                it.keyCode != KeyEvent.KEYCODE_CAPS_LOCK
+        } ?: return
+        var meta = keyDown.metaState
+        if (meta and KeyEvent.META_CAPS_LOCK_ON != 0) {
+            meta = (meta and KeyEvent.META_CAPS_LOCK_ON.inv()) or
+                KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        }
+        sendKeyShortcut(keyDown.keyCode, meta)
     }
 
     fun sendRealtimeBackspace() {

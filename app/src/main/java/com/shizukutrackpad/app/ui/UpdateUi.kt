@@ -178,6 +178,7 @@ fun UpdateSettingsSection(
         val action: Pair<Int, () -> Unit>? = when (state) {
             UpdateState.Idle, is UpdateState.UpToDate -> R.string.update_check to onCheck
             is UpdateState.Available -> R.string.update_action_download_install to onUpdate
+            is UpdateState.Installing -> R.string.update_action_retry to onUpdate
             is UpdateState.Failed -> if (state.release != null) {
                 R.string.update_action_retry to onUpdate
             } else {

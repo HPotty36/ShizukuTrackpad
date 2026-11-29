@@ -42,6 +42,7 @@ class InputInjectorService : IInputInjectorService.Stub {
     private var dragDownTime: Long = 0L
     private var lastError: String = ""
 
+    @Volatile
     private var touchpad: VirtualTouchpad? = null
     private var touchpadDisplayId: Int = Int.MIN_VALUE
 
