@@ -136,6 +136,9 @@ fun TrackpadScreen(viewModel: TrackpadViewModel) {
     val dismissedUpdateVersion by viewModel.dismissedUpdateVersion.collectAsState()
     val touchpadSettings by viewModel.touchpadSettings.collectAsState()
     val isTouchpadMode = uiState.shizuku.isTouchpadActive
+    // The phone keyboard types straight into the monitor's text field; the app's own input
+    // field cannot take the keyboard then (its window passes focus through).
+    val isDirectTyping = isTouchpadMode && uiState.shizuku.isKeyboardOnPhone
     var showSettingsSheet by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -170,6 +173,7 @@ fun TrackpadScreen(viewModel: TrackpadViewModel) {
             isShortcutExpanded = uiState.isShortcutToolbarExpanded,
             hasLatchedModifier = uiState.stickyModifiers.anyActive,
             isKeyboardActive = uiState.isKeyboardBarVisible,
+            showKeyboardControls = !isDirectTyping,
             isRealtimeAsciiMode = uiState.isRealtimeAsciiMode,
             onRequestPermission = viewModel::requestShizukuPermission,
             onReconnect = viewModel::reconnectService,
@@ -198,7 +202,7 @@ fun TrackpadScreen(viewModel: TrackpadViewModel) {
 
         // Streamlined single-line Korean input bar (or 1dp invisible direct ASCII field)
         KoreanInputBar(
-            visible = uiState.isKeyboardBarVisible,
+            visible = uiState.isKeyboardBarVisible && !isDirectTyping,
             isRealtimeAsciiMode = uiState.isRealtimeAsciiMode,
             onImeDismissed = viewModel::onKeyboardDismissed,
             onToggleRealtimeMode = viewModel::toggleRealtimeAsciiMode,
@@ -281,6 +285,7 @@ fun TrackpadScreen(viewModel: TrackpadViewModel) {
         TrackpadSettingsBottomSheet(
             settings = uiState.settings,
             isTouchpadMode = isTouchpadMode,
+            isDirectTyping = isDirectTyping,
             touchpadSettings = touchpadSettings ?: TouchpadSystemSettings(),
             onTouchpadPointerSpeedChange = viewModel::setTouchpadPointerSpeed,
             onTouchpadNaturalScrollingChange = viewModel::setTouchpadNaturalScrolling,
@@ -310,6 +315,7 @@ private fun HardwareTopStrip(
     isShortcutExpanded: Boolean,
     hasLatchedModifier: Boolean,
     isKeyboardActive: Boolean,
+    showKeyboardControls: Boolean,
     isRealtimeAsciiMode: Boolean,
     onRequestPermission: () -> Unit,
     onReconnect: () -> Unit,
@@ -546,7 +552,7 @@ private fun HardwareTopStrip(
 
             // Right utility cluster (EN mode pill, Keyboard, Shortcut tray, Settings); 44dp touch areas
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isKeyboardActive && isRealtimeAsciiMode) {
+                if (showKeyboardControls && isKeyboardActive && isRealtimeAsciiMode) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
@@ -584,7 +590,8 @@ private fun HardwareTopStrip(
                     }
                 }
 
-                ChromeIconButton(
+                // With direct typing the keyboard comes up by clicking a text field on the monitor.
+                if (showKeyboardControls) ChromeIconButton(
                     active = isKeyboardActive,
                     showSignalDot = false,
                     description = stringResource(R.string.keyboard),
@@ -1503,6 +1510,7 @@ private fun IntegratedClickpadFloor(
 private fun TrackpadSettingsBottomSheet(
     settings: TrackpadSettings,
     isTouchpadMode: Boolean,
+    isDirectTyping: Boolean,
     touchpadSettings: TouchpadSystemSettings,
     onTouchpadPointerSpeedChange: (Int) -> Unit,
     onTouchpadNaturalScrollingChange: (Boolean) -> Unit,
@@ -1645,6 +1653,9 @@ private fun TrackpadSettingsBottomSheet(
                     GestureGuideRow(stringResource(R.string.gesture_pinch), stringResource(R.string.gesture_pinch_action))
                     GestureGuideRow(stringResource(R.string.gesture_three_finger), stringResource(R.string.gesture_three_finger_action))
                     GestureGuideRow(stringResource(R.string.gesture_four_finger), stringResource(R.string.gesture_four_finger_action))
+                    if (isDirectTyping) {
+                        GestureGuideRow(stringResource(R.string.gesture_text_field), stringResource(R.string.gesture_text_field_action))
+                    }
                 } else {
                     GestureGuideRow(stringResource(R.string.gesture_one_finger), stringResource(R.string.gesture_one_finger_action))
                     GestureGuideRow(stringResource(R.string.gesture_two_finger), stringResource(R.string.gesture_two_finger_action))

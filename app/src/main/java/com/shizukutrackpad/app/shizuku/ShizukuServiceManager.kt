@@ -39,7 +39,12 @@ data class ShizukuState(
     val cursorY: Float = 0f,
     val errorMessage: String? = null,
     /** True while the virtual uhid touchpad is up; raw touches are forwarded to it. */
-    val isTouchpadActive: Boolean = false
+    val isTouchpadActive: Boolean = false,
+    /**
+     * True when the monitor's keyboard opens on the phone: clicking a text field on the monitor
+     * brings up the phone keyboard, which types into that field directly.
+     */
+    val isKeyboardOnPhone: Boolean = false
 )
 
 /** One finger in touchpad device units (0..[TOUCHPAD_LOGICAL_MAX] on both axes). */
@@ -160,7 +165,7 @@ class ShizukuServiceManager(context: Context) {
             isBindingRequested = false
             touchpadStartRequested = false
             resetFrameState()
-            _state.update { it.copy(isTouchpadActive = false) }
+            _state.update { it.copy(isTouchpadActive = false, isKeyboardOnPhone = false) }
             refreshStatus(disconnected = true)
             // Shizuku does not restart a user service that died on its own (killed for memory, crash).
             if (!released) scheduleRebind()
@@ -182,6 +187,7 @@ class ShizukuServiceManager(context: Context) {
         _state.update {
             it.copy(
                 isTouchpadActive = false,
+                isKeyboardOnPhone = false,
                 status = ShizukuConnectionStatus.SHIZUKU_NOT_RUNNING,
                 isBinderAlive = false,
                 isServiceBound = false,
@@ -319,15 +325,16 @@ class ShizukuServiceManager(context: Context) {
         val service = injectorService ?: return
         ipcExecutor.execute {
             runCatching {
-                service.setTargetDisplay(display.displayId, display.width, display.height)
                 val x = service.cursorX
                 val y = service.cursorY
                 val err = service.lastError
+                val keyboardOnPhone = service.isKeyboardOnPhone
                 _state.update {
                     it.copy(
                         cursorX = x,
                         cursorY = y,
-                        errorMessage = err.takeIf { msg -> msg.isNotBlank() }
+                        errorMessage = err.takeIf { msg -> msg.isNotBlank() },
+                        isKeyboardOnPhone = keyboardOnPhone
                     )
                 }
             }.onFailure { handleIpcFailure(it) }
@@ -344,7 +351,7 @@ class ShizukuServiceManager(context: Context) {
             runCatching { service.stopTouchpad() }.onFailure { handleIpcFailure(it) }
             activeContacts = emptyList()
             touchButtons = 0
-            _state.update { it.copy(isTouchpadActive = false) }
+            _state.update { it.copy(isTouchpadActive = false, isKeyboardOnPhone = false) }
         }
     }
 
@@ -387,7 +394,8 @@ class ShizukuServiceManager(context: Context) {
                 val err = runCatching { service.lastError }.getOrNull().orEmpty()
                 Log.w(TAG, "Virtual touchpad unavailable: $err")
             }
-            _state.update { it.copy(isTouchpadActive = started) }
+            val keyboardOnPhone = started && runCatching { service.isKeyboardOnPhone }.getOrDefault(false)
+            _state.update { it.copy(isTouchpadActive = started, isKeyboardOnPhone = keyboardOnPhone) }
             if (started) {
                 settingsExecutor.execute {
                     applyTouchpadDefaultsOnce(service)

@@ -67,6 +67,8 @@
     <string name="gesture_left_hold_action">누른 채 드래그</string>
     <string name="gesture_sticky_modifiers" translatable="false">Ctrl · Alt · Shift · Win</string>
     <string name="gesture_sticky_modifiers_action">다음 키에 한 번 적용</string>
+    <string name="gesture_text_field">모니터 입력칸 클릭</string>
+    <string name="gesture_text_field_action">폰 키보드로 바로 입력</string>
     <string name="gesture_pinch">두 손가락 오므리기 / 벌리기</string>
     <string name="gesture_pinch_action">축소 / 확대</string>
     <string name="gesture_three_finger">세 손가락 위 · 좌우 스와이프</string>

@@ -45,4 +45,7 @@ interface IInputInjectorService {
     String getTouchpadSetting(String key) = 20;
 
     boolean putTouchpadSetting(String key, String value) = 21;
+
+    /** True when the touchpad's display shows its keyboard on the phone (typing goes straight to it). */
+    boolean isKeyboardOnPhone() = 22;
 }

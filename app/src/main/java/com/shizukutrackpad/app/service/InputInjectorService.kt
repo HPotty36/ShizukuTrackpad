@@ -46,6 +46,10 @@ class InputInjectorService : IInputInjectorService.Stub {
     private var touchpad: VirtualTouchpad? = null
     private var touchpadDisplayId: Int = Int.MIN_VALUE
 
+    // Display whose keyboard we moved to the phone, and the policy it had before.
+    private var imeRoutedDisplayId: Int = Int.MIN_VALUE
+    private var imePolicyBefore: Int = DISPLAY_IME_POLICY_LOCAL
+
     private var inputManagerInstance: Any? = null
     private var injectInputEventMethod: Method? = null
     private var setDisplayIdMethod: Method? = null
@@ -165,6 +169,10 @@ class InputInjectorService : IInputInjectorService.Stub {
         synchronized(stateLock) { stopTouchpadLocked() }
     }
 
+    override fun isKeyboardOnPhone(): Boolean = synchronized(stateLock) {
+        touchpad != null && imeRoutedDisplayId != Int.MIN_VALUE && imeRoutedDisplayId == targetDisplayId
+    }
+
     override fun sendTouchpadFrame(
         contactIds: IntArray,
         xs: IntArray,
@@ -189,7 +197,52 @@ class InputInjectorService : IInputInjectorService.Stub {
         return runShell("settings", "put", "system", key, value) != null
     }
 
+    /**
+     * Shows the keyboard of displayId's apps on the phone instead of on that display.
+     *
+     * Typing goes straight into the focused text field on the monitor through the phone's own
+     * keyboard, as with a tablet and a keyboard: Hangul composes there, suggestions work, and
+     * every letter appears as it is typed. Android keeps the IME with the focused display, so
+     * without this it would open on the monitor, out of reach.
+     */
+    private fun routeImeToPhoneLocked(displayId: Int) {
+        if (displayId == imeRoutedDisplayId) return
+        restoreImePolicyLocked()
+        if (displayId == 0) return
+        val before = callWindowManager("getDisplayImePolicy", displayId) as? Int ?: return
+        if (callWindowManager("setDisplayImePolicy", displayId, DISPLAY_IME_POLICY_FALLBACK_DISPLAY) == null) return
+        imeRoutedDisplayId = displayId
+        imePolicyBefore = before
+        Log.i(TAG, "Keyboard for display $displayId shown on the phone (was policy $before)")
+    }
+
+    private fun restoreImePolicyLocked() {
+        val displayId = imeRoutedDisplayId
+        if (displayId == Int.MIN_VALUE) return
+        imeRoutedDisplayId = Int.MIN_VALUE
+        // The display may be gone (unplugged); there is nothing to restore then.
+        callWindowManager("setDisplayImePolicy", displayId, imePolicyBefore)
+    }
+
+    /** Calls IWindowManager.name(args); returns its result (Unit for void), or null on failure. */
+    private fun callWindowManager(name: String, vararg args: Int): Any? = runCatching {
+        // Straight from ServiceManager: WindowManagerGlobal also sets up app-process state
+        // (animator scale, shared memory) that this shell process does not have.
+        val binder = Class.forName("android.os.ServiceManager")
+            .getMethod("getService", String::class.java)
+            .invoke(null, Context.WINDOW_SERVICE) as? IBinder ?: return null
+        val wm = Class.forName("android.view.IWindowManager\$Stub")
+            .getMethod("asInterface", IBinder::class.java)
+            .invoke(null, binder) ?: return null
+        val method = wm.javaClass.methods.firstOrNull { m ->
+            m.name == name && m.parameterTypes.size == args.size &&
+                m.parameterTypes.all { it == Int::class.javaPrimitiveType }
+        } ?: return null
+        method.invoke(wm, *args.toTypedArray()) ?: Unit
+    }.onFailure { Log.w(TAG, "IWindowManager.$name failed: ${it.cause?.message ?: it.message}") }.getOrNull()
+
     private fun stopTouchpadLocked() {
+        restoreImePolicyLocked()
         touchpad?.destroy()
         touchpad = null
         if (touchpadDisplayId != Int.MIN_VALUE) {
@@ -200,6 +253,7 @@ class InputInjectorService : IInputInjectorService.Stub {
 
     /** Pins the touchpad (and so its pointer) to displayId through its input port. */
     private fun associateTouchpadLocked(displayId: Int) {
+        routeImeToPhoneLocked(displayId)
         if (displayId == touchpadDisplayId) return
         val uniqueId = displayUniqueId(displayId)
         if (uniqueId == null) {
@@ -778,6 +832,9 @@ class InputInjectorService : IInputInjectorService.Stub {
     companion object {
         private const val TAG = "InputInjectorService"
         private const val INJECT_INPUT_EVENT_MODE_ASYNC = 0
+        // WindowManager.DISPLAY_IME_POLICY_*
+        private const val DISPLAY_IME_POLICY_LOCAL = 0
+        private const val DISPLAY_IME_POLICY_FALLBACK_DISPLAY = 1
         private const val TOUCHPAD_PHYS = "shizukutrackpad/touchpad0"
         private const val TOUCHPAD_START_TIMEOUT_MS = 3_000L
         private val ADD_ASSOCIATION = listOf("addUniqueIdAssociationByPort", "addUniqueIdAssociation")
