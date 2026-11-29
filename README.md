@@ -18,7 +18,8 @@ Non-rooted Android (Kotlin, Jetpack Compose) app that turns your smartphone scre
   - **Integrated Clickpad Floor (`L | R`)**: Optional flush hardware-style bottom left/right click zones (left zone supports hold-to-drag).
 - **PC Shortcut Tray & Soft Keyboard (Korean / ASCII) Integration**:
   - Collapsible tactile keycap bar (1 unified row in landscape, 2 rows in portrait) with `Esc`, `Tab`, `Ctrl+C`, `Ctrl+V`, `Alt+Tab`, `Win+D`, Sticky modifiers (`Ctrl`, `Alt`, `Shift`, `Win`), arrows, `Backspace`, and `Enter`.
-  - Dual-mode soft keyboard bridge: invisible `BasicTextField` for zero-latency direct ASCII/symbol/Backspace injection + auto-switching 1-line **Korean Input Bar** (`injectPasteText` clipboard + `Ctrl+V`).
+  - On an external display, the phone keyboard types straight into the focused text field on the monitor (see [Typing on the monitor](#typing-on-the-monitor)).
+  - Phone-screen target: invisible `BasicTextField` for direct ASCII/symbol/Backspace injection + 1-line **Korean Input Bar** (`injectPasteText` clipboard + `Ctrl+V`).
 - **OLED Hardware UI**:
   - Pure `#000000` trackpad canvas, `FLAG_KEEP_SCREEN_ON` toggle, DPI sensitivity multiplier (`0.5x ~ 3.0x`) in Settings bottom sheet, and custom monochrome-ready Android Adaptive Icon.
 
@@ -36,6 +37,12 @@ Download the latest `ShizukuTrackpad-vX.Y.Z.apk` from [Releases](https://github.
 When an external display is selected, the app creates a virtual HID precision touchpad through `/dev/uhid` (from the Shizuku UserService, which runs as the shell user) and binds it to that display. Raw finger positions from the phone screen are forwarded as touchpad frames, so Android handles everything exactly as for a physically connected touchpad: the system mouse pointer, pointer acceleration, tap to click, two-finger scroll with fling, pinch zoom, and three/four-finger gestures. The L / R clickpad buttons act as the touchpad's physical buttons.
 
 Pointer speed, scroll direction, tap to click and tap dragging in the app's settings are Android's own touchpad settings (Settings → System → Touchpad). On the phone's own screen, or if the virtual touchpad cannot be created, the app falls back to injecting mouse events directly (no system pointer).
+
+### Typing on the monitor
+
+While the touchpad drives an external display, that display's keyboard opens on the phone (`IWindowManager.setDisplayImePolicy(…, DISPLAY_IME_POLICY_FALLBACK_DISPLAY)`; the previous policy is restored when the touchpad stops). Click a text field on the monitor and the phone keyboard comes up, connected straight to that field: every letter appears as you type, Hangul composes in place, and suggestions work, as with a tablet and a keyboard.
+
+For that, the app's window stops taking focus while the touchpad is active (`FLAG_NOT_FOCUSABLE`), so touching the pad never pulls focus off the monitor. A 1 px untouchable focusable window takes keys aimed at the phone screen instead (Back closes the keyboard first, then leaves the app as usual). If the policy cannot be set on a ROM, the app keeps its own keyboard bar.
 
 ## In-app updates
 
