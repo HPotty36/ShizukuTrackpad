@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import com.shizukutrackpad.app.BuildConfig
 import com.shizukutrackpad.app.IInputInjectorService
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import rikka.shizuku.Shizuku
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class ShizukuConnectionStatus {
     SHIZUKU_NOT_RUNNING,
@@ -86,6 +89,20 @@ class ShizukuServiceManager(context: Context) {
         Thread(runnable, "ShizukuInputIpc").apply { isDaemon = true }
     }
 
+    // Settings spawn `settings` processes in the service; keep them off the input queue so
+    // touch frames never stall behind them.
+    private val settingsExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "ShizukuSettingsIpc").apply { isDaemon = true }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var rebindAttempts = 0
+    @Volatile
+    private var released = false
+
+    /** Bumped on every user edit so a slower read cannot overwrite a newer choice. */
+    private val settingsEditVersion = AtomicInteger(0)
+
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(
@@ -115,6 +132,7 @@ class ShizukuServiceManager(context: Context) {
 
             val proxy = IInputInjectorService.Stub.asInterface(service)
             injectorService = proxy
+            rebindAttempts = 0
 
             _state.update {
                 it.copy(
@@ -141,8 +159,11 @@ class ShizukuServiceManager(context: Context) {
             injectorService = null
             isBindingRequested = false
             touchpadStartRequested = false
+            resetFrameState()
             _state.update { it.copy(isTouchpadActive = false) }
             refreshStatus(disconnected = true)
+            // Shizuku does not restart a user service that died on its own (killed for memory, crash).
+            if (!released) scheduleRebind()
         }
     }
 
@@ -157,6 +178,7 @@ class ShizukuServiceManager(context: Context) {
         injectorService = null
         isBindingRequested = false
         touchpadStartRequested = false
+        resetFrameState()
         _state.update {
             it.copy(
                 isTouchpadActive = false,
@@ -200,6 +222,9 @@ class ShizukuServiceManager(context: Context) {
     }
 
     fun release() {
+        released = true
+        mainHandler.removeCallbacksAndMessages(null)
+        settingsExecutor.shutdownNow()
         Shizuku.removeBinderReceivedListener(binderReceivedListener)
         Shizuku.removeBinderDeadListener(binderDeadListener)
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
@@ -323,6 +348,30 @@ class ShizukuServiceManager(context: Context) {
         }
     }
 
+    private fun scheduleRebind() {
+        if (rebindAttempts >= MAX_REBIND_ATTEMPTS) {
+            _state.update {
+                it.copy(
+                    status = ShizukuConnectionStatus.ERROR,
+                    errorMessage = appContext.getString(R.string.error_service_bind_failed)
+                )
+            }
+            return
+        }
+        rebindAttempts++
+        mainHandler.postDelayed({ if (!released) bindService() }, REBIND_DELAY_MS * rebindAttempts)
+    }
+
+    /** A new service starts with no fingers or buttons down; forget ours too. */
+    private fun resetFrameState() {
+        runCatching {
+            ipcExecutor.execute {
+                touchButtons = 0
+                activeContacts = emptyList()
+            }
+        }
+    }
+
     /**
      * Brings up the virtual touchpad once per connection (external displays only). If the device cannot be created
      * (no uhid access on this ROM), the app keeps using injected mouse events.
@@ -340,8 +389,10 @@ class ShizukuServiceManager(context: Context) {
             }
             _state.update { it.copy(isTouchpadActive = started) }
             if (started) {
-                applyTouchpadDefaultsOnce(service)
-                loadTouchpadSettingsLocked(service)
+                settingsExecutor.execute {
+                    applyTouchpadDefaultsOnce(service)
+                    loadTouchpadSettingsLocked(service)
+                }
             }
         }
     }
@@ -378,33 +429,40 @@ class ShizukuServiceManager(context: Context) {
 
     fun refreshTouchpadSettings() {
         val service = injectorService ?: return
-        ipcExecutor.execute { loadTouchpadSettingsLocked(service) }
+        settingsExecutor.execute { loadTouchpadSettingsLocked(service) }
     }
 
     fun updateTouchpadSettings(transform: (TouchpadSystemSettings) -> TouchpadSystemSettings) {
         val service = injectorService ?: return
-        val current = _touchpadSettings.value ?: TouchpadSystemSettings()
+        val loaded = _touchpadSettings.value
+        val current = loaded ?: TouchpadSystemSettings()
         val updated = transform(current)
+        settingsEditVersion.incrementAndGet()
         _touchpadSettings.value = updated
-        ipcExecutor.execute {
+        // Until the real values are known, write every field rather than a diff against guesses.
+        val writeAll = loaded == null
+        settingsExecutor.execute {
             runCatching {
-                if (updated.pointerSpeed != current.pointerSpeed) {
-                    service.putTouchpadSetting(KEY_POINTER_SPEED, updated.pointerSpeed.toString())
+                val writes = listOf(
+                    Triple(writeAll || updated.pointerSpeed != current.pointerSpeed, KEY_POINTER_SPEED, updated.pointerSpeed.toString()),
+                    Triple(writeAll || updated.naturalScrolling != current.naturalScrolling, KEY_NATURAL_SCROLLING, updated.naturalScrolling.toFlag()),
+                    Triple(writeAll || updated.tapToClick != current.tapToClick, KEY_TAP_TO_CLICK, updated.tapToClick.toFlag()),
+                    Triple(writeAll || updated.tapDragging != current.tapDragging, KEY_TAP_DRAGGING, updated.tapDragging.toFlag())
+                )
+                val failed = writes.filter { (needed, key, value) ->
+                    needed && !service.putTouchpadSetting(key, value)
                 }
-                if (updated.naturalScrolling != current.naturalScrolling) {
-                    service.putTouchpadSetting(KEY_NATURAL_SCROLLING, updated.naturalScrolling.toFlag())
-                }
-                if (updated.tapToClick != current.tapToClick) {
-                    service.putTouchpadSetting(KEY_TAP_TO_CLICK, updated.tapToClick.toFlag())
-                }
-                if (updated.tapDragging != current.tapDragging) {
-                    service.putTouchpadSetting(KEY_TAP_DRAGGING, updated.tapDragging.toFlag())
+                // Show what the system really has if a write did not stick.
+                if (failed.isNotEmpty()) {
+                    Log.w(TAG, "Touchpad settings not saved: ${failed.map { it.second }}")
+                    loadTouchpadSettingsLocked(service, force = true)
                 }
             }.onFailure { handleIpcFailure(it) }
         }
     }
 
-    private fun loadTouchpadSettingsLocked(service: IInputInjectorService) {
+    private fun loadTouchpadSettingsLocked(service: IInputInjectorService, force: Boolean = false) {
+        val versionAtStart = settingsEditVersion.get()
         runCatching {
             val defaults = TouchpadSystemSettings()
             TouchpadSystemSettings(
@@ -417,7 +475,10 @@ class ShizukuServiceManager(context: Context) {
                 tapDragging = service.getTouchpadSetting(KEY_TAP_DRAGGING)?.let { it == "1" }
                     ?: defaults.tapDragging
             )
-        }.onSuccess { _touchpadSettings.value = it }
+        }.onSuccess {
+            // A user edit made while reading wins over the (older) values just read.
+            if (force || settingsEditVersion.get() == versionAtStart) _touchpadSettings.value = it
+        }
             .onFailure { Log.w(TAG, "Could not read touchpad settings", it) }
     }
 
@@ -641,6 +702,8 @@ class ShizukuServiceManager(context: Context) {
         private const val KEY_NATURAL_SCROLLING = "touchpad_natural_scrolling"
         private const val KEY_TAP_TO_CLICK = "touchpad_tap_to_click"
         private const val KEY_TAP_DRAGGING = "touchpad_tap_dragging"
+        private const val MAX_REBIND_ATTEMPTS = 5
+        private const val REBIND_DELAY_MS = 1_000L
         const val MIN_POINTER_SPEED = -7
         const val MAX_POINTER_SPEED = 7
     }

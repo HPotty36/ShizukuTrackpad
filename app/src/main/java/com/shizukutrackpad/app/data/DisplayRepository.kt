@@ -57,25 +57,25 @@ class DisplayRepository(context: Context) {
 
     @Suppress("DEPRECATION")
     private fun toDisplayTarget(display: Display): DisplayTarget {
-        val mode = display.mode
-        var width = mode?.physicalWidth ?: 0
-        var height = mode?.physicalHeight ?: 0
-
-        if (width <= 0 || height <= 0) {
-            val size = Point()
-            display.getRealSize(size)
-            width = size.x
-            height = size.y
+        // Logical size in the current rotation: what injected coordinates are measured in,
+        // and it honours resolution overrides (wm size, desktop-mode scaling).
+        val size = Point()
+        display.getRealSize(size)
+        var safeWidth = size.x
+        var safeHeight = size.y
+        if (safeWidth <= 0 || safeHeight <= 0) {
+            val mode = display.mode
+            safeWidth = mode?.physicalWidth ?: 0
+            safeHeight = mode?.physicalHeight ?: 0
+            val rotation = display.rotation
+            if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
+                val tmp = safeWidth
+                safeWidth = safeHeight
+                safeHeight = tmp
+            }
         }
-
-        var safeWidth = width.coerceAtLeast(1)
-        var safeHeight = height.coerceAtLeast(1)
-        val rotation = display.rotation
-        if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
-            val tmp = safeWidth
-            safeWidth = safeHeight
-            safeHeight = tmp
-        }
+        safeWidth = safeWidth.coerceAtLeast(1)
+        safeHeight = safeHeight.coerceAtLeast(1)
         val displayId = display.displayId
         val rawName = display.name?.takeIf { it.isNotBlank() }
             ?: if (displayId == Display.DEFAULT_DISPLAY) "Built-in Display" else "External Display"

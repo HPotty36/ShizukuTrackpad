@@ -10,38 +10,42 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Achromatic anodized-graphite + true OLED black hardware palette.
- * Single restrained hardware accent (#FF6B2C) + 6dp semantic status LEDs only.
+ * Space-gray palette after Apple's Magic Trackpad and macOS dark appearance:
+ * black chassis, graphite deck and keycaps, a softly lit aluminium-glass pad,
+ * and the macOS system blue as the single accent.
  */
 object TrackpadTokens {
     val ChassisBlack = Color(0xFF000000)
-    val DeckSurface = Color(0xFF0E0E10)
-    // Clickpad floor sits one step above the black canvas so the hold-to-drag L zone is visible
-    val ClickpadFloor = Color(0xFF0E0E10)
-    val KeycapSurface = Color(0xFF18181B)
-    val KeycapModifier = Color(0xFF141417)
-    val SurfacePressed = Color(0xFF27272A)
-    val ClickpadPressed = Color(0xFF27272A)
+    val DeckSurface = Color(0xFF1C1C1E)
+    val KeycapSurface = Color(0xFF2C2C2E)
+    val KeycapModifier = Color(0xFF242426)
+    val SurfacePressed = Color(0xFF3A3A3C)
 
-    val Hairline = Color(0xFF222226)
-    val ClickpadSplit = Color(0xFF3F3F46)
-    val ClickpadEdge = Color(0xFF5C5C66)
-    val KeycapBorder = Color(0xFF2C2C31)
-    val KeycapSkirt = Color(0xFF09090B)
-    val TrackpadDot = Color(0xFF141417)
+    // Trackpad glass: a gentle top-to-bottom falloff, lit edge on top
+    val PadTop = Color(0xFF2F2F32)
+    val PadBottom = Color(0xFF232326)
+    val PadEdgeLight = Color(0x24FFFFFF)
+    val PadEdgeShade = Color(0x0AFFFFFF)
+    val PadPressed = Color(0x14FFFFFF)
+    val PadSeam = Color(0x1AFFFFFF)
+    val FingerGlow = Color(0x2EFFFFFF)
 
-    val InkPrimary = Color(0xFFF4F4F5)
-    val InkSecondary = Color(0xFF8E8E93)
-    // >= 4.5:1 on every surface (was 0xFF52525B, ~2.5:1)
-    val InkMuted = Color(0xFF80808A)
-    val InkGhost = Color(0xFF3A3A42)
-    val InkInverse = Color(0xFF09090B)
+    val Hairline = Color(0xFF2C2C2E)
+    val KeycapBorder = Color(0xFF3A3A3C)
+    val KeycapSkirt = Color(0xFF111113)
 
-    // Visible inactive track for sliders (3.1:1 on DeckSurface)
-    val TrackInactive = Color(0xFF60606A)
+    val InkPrimary = Color(0xFFF5F5F7)
+    val InkSecondary = Color(0xFF98989D)
+    // >= 4.5:1 on DeckSurface and the pad
+    val InkMuted = Color(0xFF8E8E93)
+    val InkGhost = Color(0xFF48484A)
+    val InkInverse = Color(0xFF1C1C1E)
 
-    // Single restrained hardware signal accent
-    val AccentSignal = Color(0xFFFF6B2C)
+    // Visible inactive track for sliders (3:1 on DeckSurface)
+    val TrackInactive = Color(0xFF636366)
+
+    // macOS system blue (dark appearance)
+    val AccentSignal = Color(0xFF0A84FF)
 
     // Strictly for 6dp hardware status LED dots & error copy
     val LedOnline = Color(0xFF22C55E)
@@ -64,11 +68,11 @@ object TrackpadType {
     val Title = 16.sp
 }
 
-/** Corner radii: S for controls and keycaps, M for large (48dp) buttons, L for the trackpad monolith. */
+/** Corner radii: S for controls and keycaps, M for large (48dp) buttons, L for the trackpad glass. */
 object TrackpadRadius {
-    val S = 8.dp
+    val S = 7.dp
     val M = 12.dp
-    val L = 16.dp
+    val L = 22.dp
 }
 
 private val HardwareDarkColors = darkColorScheme(

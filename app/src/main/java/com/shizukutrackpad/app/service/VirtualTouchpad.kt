@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.FileDescriptor
@@ -102,30 +103,53 @@ class VirtualTouchpad(private val phys: String) {
     }
 
     fun destroy() {
-        val current = fd ?: return
-        runCatching {
-            writeEvent(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(UHID_DESTROY).array())
+        val current: FileDescriptor
+        synchronized(writeLock) {
+            current = fd ?: return
+            // Detach first: no new frame can reach this fd, and the reader sees it must stop.
+            fd = null
+            isStarted = false
+            runCatching {
+                writeAll(current, ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(UHID_DESTROY).array())
+            }
         }
-        fd = null
-        isStarted = false
-        runCatching { Os.close(current) }
-        readerThread?.interrupt()
+        // The reader polls with a timeout, so it notices within one poll interval.
+        readerThread?.let { reader ->
+            runCatching { reader.join(READER_STOP_TIMEOUT_MS) }
+        }
         readerThread = null
+        synchronized(writeLock) { runCatching { Os.close(current) } }
     }
 
     private fun writeEvent(bytes: ByteArray) {
-        val target = fd ?: throw ErrnoException("write", OsConstants.EBADF)
         synchronized(writeLock) {
-            var offset = 0
-            while (offset < bytes.size) {
-                offset += Os.write(target, bytes, offset, bytes.size - offset)
-            }
+            val target = fd ?: throw ErrnoException("write", OsConstants.EBADF)
+            writeAll(target, bytes)
+        }
+    }
+
+    private fun writeAll(target: FileDescriptor, bytes: ByteArray) {
+        var offset = 0
+        while (offset < bytes.size) {
+            offset += Os.write(target, bytes, offset, bytes.size - offset)
         }
     }
 
     private fun readLoop(source: FileDescriptor) {
         val buffer = ByteArray(UHID_EVENT_SIZE)
+        val pollFds = arrayOf(StructPollfd().apply {
+            fd = source
+            events = OsConstants.POLLIN.toShort()
+        })
         while (fd === source) {
+            // Poll with a timeout instead of blocking in read(): destroy() must be able to stop us.
+            val ready = try {
+                Os.poll(pollFds, READER_POLL_MS)
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EINTR) continue
+                break
+            }
+            if (ready <= 0 || fd !== source) continue
             val read = try {
                 Os.read(source, buffer, 0, buffer.size)
             } catch (e: ErrnoException) {
@@ -201,6 +225,8 @@ class VirtualTouchpad(private val phys: String) {
     companion object {
         private const val TAG = "VirtualTouchpad"
         private const val UHID_PATH = "/dev/uhid"
+        private const val READER_POLL_MS = 200
+        private const val READER_STOP_TIMEOUT_MS = 600L
 
         /** Kernel appends " Touchpad" for the touchpad application collection. */
         const val DEVICE_NAME = "ShizukuTrackpad"

@@ -71,13 +71,16 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalConfiguration
@@ -95,6 +98,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.shizukutrackpad.app.R
 import com.shizukutrackpad.app.data.DisplayTarget
@@ -205,28 +209,29 @@ fun TrackpadScreen(viewModel: TrackpadViewModel) {
             onRealtimeEnter = viewModel::sendRealtimeEnter
         )
 
-        // Unified Trackpad + Integrated Hardware Clickpad Monolith
+        // One piece of glass, Magic Trackpad style: the click zone is part of the same surface
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 8.dp, vertical = if (isCompactHeight) 6.dp else 8.dp)
+                .padding(horizontal = 12.dp, vertical = if (isCompactHeight) 8.dp else 12.dp)
         ) {
-            val monolithBorderColor = if (isDragLockedUi) {
-                TrackpadTokens.AccentSignal
+            val padShape = RoundedCornerShape(TrackpadRadius.L)
+            val padBorder = if (isDragLockedUi) {
+                Brush.verticalGradient(listOf(TrackpadTokens.AccentSignal, TrackpadTokens.AccentSignal))
             } else {
-                TrackpadTokens.Hairline
+                Brush.verticalGradient(listOf(TrackpadTokens.PadEdgeLight, TrackpadTokens.PadEdgeShade))
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(TrackpadRadius.L))
-                    .background(TrackpadTokens.ChassisBlack)
+                    .clip(padShape)
+                    .background(Brush.verticalGradient(listOf(TrackpadTokens.PadTop, TrackpadTokens.PadBottom)))
                     .border(
                         width = if (isDragLockedUi) 2.dp else 1.dp,
-                        color = monolithBorderColor,
-                        shape = RoundedCornerShape(TrackpadRadius.L)
+                        brush = padBorder,
+                        shape = padShape
                     )
             ) {
                 TrackpadCanvas(
@@ -896,29 +901,49 @@ private fun TrackpadCanvas(
     val latestOnTouchpadFrame by rememberUpdatedState(onTouchpadFrame)
 
     // Touchpad mode: phone pixels -> touchpad units, so finger travel in mm matches a real pad.
+    // On screens wider than the pad's 160 mm the scale shrinks so the whole canvas stays usable.
     val metrics = LocalContext.current.resources.displayMetrics
-    val unitsPerPxX = 25.4f / metrics.xdpi / TOUCHPAD_PHYSICAL_SIZE_MM * TOUCHPAD_LOGICAL_MAX
-    val unitsPerPxY = 25.4f / metrics.ydpi / TOUCHPAD_PHYSICAL_SIZE_MM * TOUCHPAD_LOGICAL_MAX
+    val mmUnitsPerPx = 25.4f / ((metrics.xdpi + metrics.ydpi) / 2f) /
+        TOUCHPAD_PHYSICAL_SIZE_MM * TOUCHPAD_LOGICAL_MAX
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var touchPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
-    val touchSlots = remember { HashMap<Int, Int>() }
-    LaunchedEffect(isTouchpadMode) {
-        touchSlots.clear()
+    val touchTracker = remember { TouchpadFrameTracker() }
+    DisposableEffect(isTouchpadMode) {
         touchPoints = emptyList()
+        if (isTouchpadMode) {
+            // Clear any contact a previous session may have left down on the device.
+            touchTracker.resetAllContacts().forEach { latestOnTouchpadFrame(it) }
+        }
+        onDispose {
+            if (isTouchpadMode) touchTracker.liftAll().forEach { latestOnTouchpadFrame(it) }
+        }
     }
-    // Remembered so recomposition (e.g. finger dots) never resets the filter mid-gesture.
-    val touchpadInput = remember(isTouchpadMode, unitsPerPxX, unitsPerPxY) {
+    // Remembered so recomposition (e.g. finger glow) never resets the filter mid-gesture.
+    val touchpadInput = remember(isTouchpadMode, mmUnitsPerPx) {
         if (isTouchpadMode) {
             // Forward raw fingers; Android's touchpad stack does pointer + gestures.
-            // Only touchscreen events count: the touchpad's own pointer can sit over
-            // this canvas (phone display) and its clicks must not loop back in.
             Modifier.pointerInteropFilter { ev ->
-                if (!ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return@pointerInteropFilter false
-                val frame = buildTouchpadFrame(ev, touchSlots, unitsPerPxX, unitsPerPxY)
-                if (frame.isNotEmpty()) latestOnTouchpadFrame(frame)
-                touchPoints = touchSlots.keys.mapNotNull { id ->
-                    val index = ev.findPointerIndex(id)
-                    if (index >= 0) Offset(ev.getX(index), ev.getY(index)) else null
+                // Compose delivers a cancel as a synthetic event without a source: handle it first.
+                val isCancel = ev.actionMasked == MotionEvent.ACTION_CANCEL
+                if (!isCancel && !ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+                    return@pointerInteropFilter false
                 }
+                val size = canvasSize
+                val longest = maxOf(size.width, size.height).coerceAtLeast(1)
+                val unitsPerPx = minOf(mmUnitsPerPx, TOUCHPAD_LOGICAL_MAX.toFloat() / longest)
+                val pointers = List(ev.pointerCount) { i ->
+                    PointerSample(ev.getPointerId(i), ev.getX(i), ev.getY(i))
+                }
+                touchTracker.process(
+                    action = ev.actionMasked,
+                    actionIndex = ev.actionIndex,
+                    pointers = pointers,
+                    width = size.width.toFloat(),
+                    height = size.height.toFloat(),
+                    unitsPerPx = unitsPerPx
+                ).forEach { latestOnTouchpadFrame(it) }
+                val active = touchTracker.activePointerIds
+                touchPoints = pointers.filter { it.pointerId in active }.map { Offset(it.x, it.y) }
                 true
             }
         } else {
@@ -953,7 +978,7 @@ private fun TrackpadCanvas(
 
     Box(
         modifier = modifier
-            .background(TrackpadTokens.ChassisBlack)
+            .onSizeChanged { canvasSize = it }
             .then(touchpadInput)
             .pointerInput(isTouchpadMode) {
                 if (isTouchpadMode) return@pointerInput
@@ -987,6 +1012,7 @@ private fun TrackpadCanvas(
                     var twoFingerTravel = 0f
                     var lastTwoFingerCenter = downPos
 
+                    try {
                     while (true) {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
@@ -1000,12 +1026,20 @@ private fun TrackpadCanvas(
                                 ?: event.changes.firstOrNull()
                             val upTime = upChange?.uptimeMillis ?: downTime
                             val elapsed = upTime - downTime
+                            // A cancel (system gesture, window loss) arrives as a synthetic lift with
+                            // every change already consumed: end a drag, but never count it as a tap.
+                            val cancelled = event.changes.isNotEmpty() && event.changes.all { it.isConsumed }
 
                             when {
                                 isDragAndDropActive -> {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE)
+                                    isDragAndDropActive = false
                                     latestOnEndDragAndDrop()
                                     latestOnDragLockChanged(false)
+                                    lastSingleTapUpTime = 0L
+                                }
+
+                                cancelled -> {
                                     lastSingleTapUpTime = 0L
                                 }
 
@@ -1110,38 +1144,28 @@ private fun TrackpadCanvas(
                             }
                         }
                     }
+                    } finally {
+                        // Handler torn down mid-drag (mode switch, recomposition): release the button.
+                        if (isDragAndDropActive) {
+                            latestOnEndDragAndDrop()
+                            latestOnDragLockChanged(false)
+                        }
+                    }
                 }
             }
     ) {
-        // Ultra-subtle OLED micro-dot matrix + crisp monochrome/signal stroke-ring pulse
+        // Plain glass: no texture, just a soft light under each finger and a quiet tap ripple
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val spacing = 32.dp.toPx()
-            val dotRadius = 0.85.dp.toPx()
-            var y = spacing
-            while (y < size.height) {
-                var x = spacing
-                while (x < size.width) {
-                    drawCircle(
-                        color = TrackpadTokens.TrackpadDot,
-                        radius = dotRadius,
-                        center = Offset(x, y)
-                    )
-                    x += spacing
-                }
-                y += spacing
-            }
-
+            val glowRadius = 34.dp.toPx()
             for (point in touchPoints) {
                 drawCircle(
-                    color = TrackpadTokens.InkPrimary.copy(alpha = 0.10f),
-                    radius = 22.dp.toPx(),
+                    brush = Brush.radialGradient(
+                        colors = listOf(TrackpadTokens.FingerGlow, Color.Transparent),
+                        center = point,
+                        radius = glowRadius
+                    ),
+                    radius = glowRadius,
                     center = point
-                )
-                drawCircle(
-                    color = TrackpadTokens.InkPrimary.copy(alpha = 0.35f),
-                    radius = 22.dp.toPx(),
-                    center = point,
-                    style = Stroke(width = 1.dp.toPx())
                 )
             }
 
@@ -1153,12 +1177,21 @@ private fun TrackpadCanvas(
                     TapPulseKind.LEFT_CLICK -> TrackpadTokens.InkPrimary.copy(alpha = alpha)
                     TapPulseKind.RIGHT_CLICK -> TrackpadTokens.AccentSignal.copy(alpha = alpha)
                 }
-                val outerR = (12.dp.toPx() + p * 26.dp.toPx())
+                val outerR = (10.dp.toPx() + p * 22.dp.toPx())
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(strokeColor.copy(alpha = alpha * 0.35f), Color.Transparent),
+                        center = pulse.position,
+                        radius = outerR
+                    ),
+                    radius = outerR,
+                    center = pulse.position
+                )
                 drawCircle(
                     color = strokeColor,
                     radius = outerR,
                     center = pulse.position,
-                    style = Stroke(width = 1.5.dp.toPx())
+                    style = Stroke(width = 1.dp.toPx())
                 )
                 if (pulse.kind == TapPulseKind.RIGHT_CLICK) {
                     drawCircle(
@@ -1360,19 +1393,19 @@ private fun IntegratedClickpadFloor(
     val rightDescription = stringResource(R.string.clickpad_right_description)
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Visible edge separating touch canvas from the clickpad floor (L holds the mouse button on touch-down)
+        // A seam in the glass marks the click zone (L holds the button while pressed)
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 18.dp)
                 .height(1.dp)
-                .background(TrackpadTokens.ClickpadEdge)
+                .background(TrackpadTokens.PadSeam)
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (compact) 44.dp else 48.dp)
-                .background(TrackpadTokens.ClickpadFloor),
+                .height(if (compact) 48.dp else 56.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Left click zone (supports tap and press-and-hold drag)
@@ -1380,9 +1413,7 @@ private fun IntegratedClickpadFloor(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(
-                        if (leftPressed) TrackpadTokens.ClickpadPressed else TrackpadTokens.ClickpadFloor
-                    )
+                    .background(if (leftPressed) TrackpadTokens.PadPressed else Color.Transparent)
                     .semantics {
                         contentDescription = leftDescription
                         role = Role.Button
@@ -1408,33 +1439,22 @@ private fun IntegratedClickpadFloor(
                         }
                     }
             ) {
-                if (leftPressed) {
-                    Spacer(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .background(TrackpadTokens.InkPrimary)
-                    )
-                }
                 Text(
                     text = "L",
-                    fontSize = TrackpadType.Label,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = TrackpadType.Tag,
                     fontWeight = FontWeight.Medium,
-                    color = if (leftPressed) TrackpadTokens.InkPrimary else TrackpadTokens.InkMuted,
+                    color = if (leftPressed) TrackpadTokens.InkPrimary else TrackpadTokens.InkGhost,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .clearAndSetSemantics { }
                 )
             }
 
-            // Precision vertical hardware clickpad tick
             Spacer(
                 modifier = Modifier
                     .width(1.dp)
-                    .height(20.dp)
-                    .background(TrackpadTokens.ClickpadSplit)
+                    .height(18.dp)
+                    .background(TrackpadTokens.PadSeam)
             )
 
             // Right click zone
@@ -1442,9 +1462,7 @@ private fun IntegratedClickpadFloor(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(
-                        if (rightPressed) TrackpadTokens.ClickpadPressed else TrackpadTokens.ClickpadFloor
-                    )
+                    .background(if (rightPressed) TrackpadTokens.PadPressed else Color.Transparent)
                     .semantics {
                         contentDescription = rightDescription
                         role = Role.Button
@@ -1466,21 +1484,11 @@ private fun IntegratedClickpadFloor(
                         }
                     }
             ) {
-                if (rightPressed) {
-                    Spacer(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .background(TrackpadTokens.AccentSignal)
-                    )
-                }
                 Text(
                     text = "R",
-                    fontSize = TrackpadType.Label,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = TrackpadType.Tag,
                     fontWeight = FontWeight.Medium,
-                    color = if (rightPressed) TrackpadTokens.InkPrimary else TrackpadTokens.InkMuted,
+                    color = if (rightPressed) TrackpadTokens.InkPrimary else TrackpadTokens.InkGhost,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .clearAndSetSemantics { }
@@ -1569,21 +1577,14 @@ private fun TrackpadSettingsBottomSheet(
                         color = TrackpadTokens.AccentSignal
                     )
                 }
-                Slider(
+                MacSlider(
                     value = settings.sensitivity,
                     onValueChange = onSensitivityChange,
                     onValueChangeFinished = onSensitivityChangeFinished,
                     valueRange = TrackpadSettingsStore.MIN_SENSITIVITY..TrackpadSettingsStore.MAX_SENSITIVITY,
                     // Clean 0.1x increments
                     steps = 24,
-                    modifier = Modifier.semantics { contentDescription = sensitivityLabel },
-                    colors = SliderDefaults.colors(
-                        thumbColor = TrackpadTokens.InkPrimary,
-                        activeTrackColor = TrackpadTokens.AccentSignal,
-                        inactiveTrackColor = TrackpadTokens.TrackInactive,
-                        activeTickColor = Color.Transparent,
-                        inactiveTickColor = Color.Transparent
-                    )
+                    modifier = Modifier.semantics { contentDescription = sensitivityLabel }
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1720,20 +1721,13 @@ private fun TouchpadSystemSettingsSection(
                 color = TrackpadTokens.AccentSignal
             )
         }
-        Slider(
+        MacSlider(
             value = speed,
             onValueChange = { speed = it },
             onValueChangeFinished = { onPointerSpeedChange(speed.roundToInt()) },
             valueRange = ShizukuServiceManager.MIN_POINTER_SPEED.toFloat()..ShizukuServiceManager.MAX_POINTER_SPEED.toFloat(),
             steps = ShizukuServiceManager.MAX_POINTER_SPEED - ShizukuServiceManager.MIN_POINTER_SPEED - 1,
-            modifier = Modifier.semantics { contentDescription = speedLabel },
-            colors = SliderDefaults.colors(
-                thumbColor = TrackpadTokens.InkPrimary,
-                activeTrackColor = TrackpadTokens.AccentSignal,
-                inactiveTrackColor = TrackpadTokens.TrackInactive,
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent
-            )
+            modifier = Modifier.semantics { contentDescription = speedLabel }
         )
         Text(
             text = stringResource(R.string.settings_touchpad_system_note),
@@ -1761,6 +1755,54 @@ private fun TouchpadSystemSettingsSection(
         subtitle = stringResource(R.string.settings_tap_dragging_subtitle),
         checked = settings.tapDragging,
         onCheckedChange = onTapDraggingChange
+    )
+}
+
+/** macOS-style slider: thin track, round white knob, no stop dots or thumb gap. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MacSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    modifier: Modifier = Modifier
+) {
+    val colors = SliderDefaults.colors(
+        thumbColor = Color.White,
+        activeTrackColor = TrackpadTokens.AccentSignal,
+        inactiveTrackColor = TrackpadTokens.SurfacePressed,
+        activeTickColor = Color.Transparent,
+        inactiveTickColor = Color.Transparent
+    )
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        valueRange = valueRange,
+        steps = steps,
+        modifier = modifier,
+        colors = colors,
+        thumb = {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .shadow(elevation = 2.dp, shape = CircleShape)
+                    .background(Color.White, CircleShape)
+            )
+        },
+        track = { state ->
+            SliderDefaults.Track(
+                sliderState = state,
+                modifier = Modifier.height(4.dp),
+                colors = colors,
+                drawStopIndicator = null,
+                drawTick = { _, _ -> },
+                thumbTrackGapSize = 0.dp,
+                trackInsideCornerSize = 2.dp
+            )
+        }
     )
 }
 
@@ -1829,55 +1871,19 @@ private fun SettingSwitchRow(
             checked = checked,
             // Row handles the toggle so the whole row is one labelled target
             onCheckedChange = null,
+            // macOS toggle: accent track and white knob when on, graphite track when off
             colors = SwitchDefaults.colors(
-                checkedThumbColor = TrackpadTokens.InkInverse,
-                checkedTrackColor = TrackpadTokens.InkPrimary,
-                uncheckedThumbColor = TrackpadTokens.InkSecondary,
+                checkedThumbColor = Color.White,
+                checkedTrackColor = TrackpadTokens.AccentSignal,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = Color.White,
                 uncheckedTrackColor = TrackpadTokens.SurfacePressed,
-                uncheckedBorderColor = TrackpadTokens.InkSecondary
-            )
+                uncheckedBorderColor = Color.Transparent
+            ),
+            thumbContent = {}
         )
     }
 }
-
-/**
- * Turns one touchscreen MotionEvent into a touchpad frame: every finger still down plus,
- * once, each finger that lifted. [slots] maps MotionEvent pointer ids to contact ids 0..7.
- */
-private fun buildTouchpadFrame(
-    ev: MotionEvent,
-    slots: HashMap<Int, Int>,
-    unitsPerPxX: Float,
-    unitsPerPxY: Float
-): List<TouchContact> {
-    val action = ev.actionMasked
-    val frame = ArrayList<TouchContact>(TOUCHPAD_MAX_CONTACTS)
-    for (i in 0 until ev.pointerCount) {
-        val pointerId = ev.getPointerId(i)
-        val lifted = action == MotionEvent.ACTION_UP ||
-            action == MotionEvent.ACTION_CANCEL ||
-            (action == MotionEvent.ACTION_POINTER_UP && i == ev.actionIndex)
-        var slot = slots[pointerId]
-        if (slot == null && !lifted) {
-            slot = (0 until TOUCHPAD_CONTACT_IDS).firstOrNull { it !in slots.values }
-            if (slot != null) slots[pointerId] = slot
-        }
-        if (lifted) slots.remove(pointerId)
-        if (slot == null || frame.size >= TOUCHPAD_MAX_CONTACTS) continue
-        frame += TouchContact(
-            id = slot,
-            x = (ev.getX(i) * unitsPerPxX).roundToInt().coerceIn(0, TOUCHPAD_LOGICAL_MAX),
-            y = (ev.getY(i) * unitsPerPxY).roundToInt().coerceIn(0, TOUCHPAD_LOGICAL_MAX),
-            tip = !lifted
-        )
-    }
-    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) slots.clear()
-    return frame
-}
-
-/** Fingers per touchpad frame and distinct contact ids (matches VirtualTouchpad). */
-private const val TOUCHPAD_MAX_CONTACTS = 5
-private const val TOUCHPAD_CONTACT_IDS = 8
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
